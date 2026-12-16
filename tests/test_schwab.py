@@ -91,7 +91,7 @@ def test_job_warns_in_cloud_log_format_when_login_is_expiring(tmp_path, monkeypa
     monkeypatch.setattr(schwab, "get_settings", lambda: type("S", (), {"schwab_tokens_file": str(db)})())
     cli.warn_if_login_expiring()
     line = json.loads(capsys.readouterr().out)
-    assert line["severity"] == "WARNING" and "schwab login expires" in line["message"]
+    assert line["severity"] == "WARNING" and "schwab login expires" in line["message"].lower()
 
 
 class _Resp:
@@ -130,3 +130,15 @@ def test_with_retries_retries_dropped_connections():
 
     assert schwab.with_retries(flaky, delays=(5,), sleep=waits.append).status_code == 200
     assert waits == [5]
+
+
+def test_login_warning_window_and_early_margin(tmp_path, monkeypatch):
+    db = tmp_path / "tokens.db"
+    issued = dt.datetime(2026, 11, 23, 2, 43, tzinfo=dt.UTC)  # nominal expiry Sun Nov 29 21:43 ET
+    _tokens_db(db, issued.isoformat())
+    monkeypatch.setattr(schwab, "get_settings", lambda: type("S", (), {"schwab_tokens_file": str(db)})())
+    usable_until = issued + schwab.REFRESH_TOKEN_LIFETIME - schwab.SCHWABDEV_EARLY_MARGIN
+    assert schwab.login_warning(usable_until - dt.timedelta(days=4)) is None
+    thursday = schwab.login_warning(usable_until - dt.timedelta(days=3))  # weekend expiry flagged by Thu
+    assert thursday and thursday.startswith("SCHWAB LOGIN expires Sun Nov 29 20:42 ET")
+    assert schwab.login_warning(usable_until + dt.timedelta(minutes=1)).startswith("SCHWAB LOGIN EXPIRED")

@@ -94,11 +94,23 @@ class _NoClose:
 # --------------------------------------------------------------------------- runs
 
 
-def start_run(engine: Engine, run_date: dt.date, p: Portfolio, git_sha: str | None) -> tuple[int, str | None]:
+# A run still marked "started" after this long was killed (Cloud Run's task timeout is 600s),
+# so if it recorded no orders it is safe to take over.
+STALE_STARTED = dt.timedelta(minutes=11)
+
+
+def start_run(
+    engine: Engine,
+    run_date: dt.date,
+    p: Portfolio,
+    git_sha: str | None,
+    stale_after: dt.timedelta = STALE_STARTED,
+) -> tuple[int, str | None]:
     """Claim today's run for a portfolio. Returns (run_id, None) when this call owns it.
 
     If a run already exists, returns (its id, its status) and the caller must not trade,
-    except that a "failed" run with no recorded orders is safe to retry and is reclaimed.
+    except that it is reclaimed when it recorded no orders and either "failed", or is still
+    "started" after `stale_after` (its process was killed: timeout, out of memory...).
     """
     with engine.begin() as conn:
         stmt = (
@@ -121,7 +133,7 @@ def start_run(engine: Engine, run_date: dt.date, p: Portfolio, git_sha: str | No
 
         existing = (
             conn.execute(
-                select(live_runs.c.id, live_runs.c.status)
+                select(live_runs.c.id, live_runs.c.status, live_runs.c.started_at)
                 .where(live_runs.c.run_date == run_date, live_runs.c.portfolio == p.name)
                 .with_for_update()
             )
@@ -131,7 +143,10 @@ def start_run(engine: Engine, run_date: dt.date, p: Portfolio, git_sha: str | No
         n_orders = conn.execute(
             select(func.count()).select_from(orders).where(orders.c.live_run_id == existing["id"])
         ).scalar_one()
-        if existing["status"] == "failed" and n_orders == 0:
+        stale = existing["status"] == "started" and (
+            dt.datetime.now(dt.UTC) - existing["started_at"] > stale_after
+        )
+        if n_orders == 0 and (existing["status"] == "failed" or stale):
             conn.execute(
                 update(live_runs)
                 .where(live_runs.c.id == existing["id"])

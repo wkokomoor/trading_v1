@@ -17,7 +17,7 @@ The jobs use the Cloud SQL Postgres instance `trading-db`, connecting through th
 
 ## Weekly: renew the Schwab login (required)
 
-Schwab requires a browser login every 7 days, and a cloud job can't do it. Jobs start warning 2 days before expiry, which triggers an alert email. Renew from this Mac:
+Schwab requires a browser login every 7 days, and a cloud job can't do it. From 3.5 days before expiry (so a weekend expiry is flagged by Thursday or Friday), every job logs a warning, which triggers an alert email, and the daily summary carries a "SCHWAB LOGIN expires…" line. Renew from this Mac:
 
 ```sh
 .venv/bin/trading schwab auth            # browser login; paste the redirect URL back
@@ -66,12 +66,32 @@ TOTAL: $10,027.52 (+0.27% today)
 
 | Symptom | Likely cause | What to do |
 |---|---|---|
-| Alert: "schwab login expires in N hours" | Weekly login due | The weekly routine above |
+| Alert or summary line: "SCHWAB LOGIN expires…" | Weekly login due | The weekly routine above |
 | Trade job failed with `LoginRequired` | Login expired | Renew, then re-run today's trade (a failed run with no orders can be retried) |
+| Summary says "INCOMPLETE" | The trade job was killed mid-run (timeout, out of memory) | Re-run today's trade. A run stuck in "started" with no orders is taken over automatically after 11 minutes. |
+| Summary says "NO RUN TODAY" | The 09:35 trade didn't run at all (scheduler paused or broken, or a crash before the run was recorded) | Check Cloud Scheduler and the trade job's logs, then re-run today's trade |
 | Trade run `blocked`, "kill switch is on" | Kill switch | Check why it was turned on before turning it off |
-| Trade run `blocked`, "stale" / "no opening price" / "suspect data" | Schwab quote problem at 09:35 | Check quotes with `schwab check`, then re-run the trade job later only if you accept a later fill |
-| Reconcile: "no bar for today yet" | Ingest ran before Schwab published the daily bar | Re-run ingest, then reconcile |
+| Trade run `blocked`, "stale" / "no opening price" / "suspect data" | Schwab quote problem at 09:35 | Check quotes with `schwab check`. A blocked run **can't be re-run the same day** (re-runs are skipped as "already blocked"); trading resumes at the next open. |
+| Reconcile: "no bar for today yet" | Ingest ran before Schwab published the daily bar | Re-run ingest, then reconcile. A missing bar is no longer recorded as covered, so a later ingest fetches it. |
+| Trade failed: "no daily bar for <date> yet" | Yesterday's close never reached the database | Re-run ingest, then today's trade. The trade refuses to decide on incomplete history. |
 | Cloud SQL errors | Instance stopped or maintenance | Cloud Console → SQL → `trading-db` |
+
+## Rotating the database password
+
+Never pass the password as a gcloud argument: gcloud writes every command's arguments to `~/.config/gcloud/logs`. `deploy/set-db-password.sh` reads it from stdin and sends it in an API request body.
+
+```sh
+P=schwab-trader-wk
+old="$(gcloud secrets versions access latest --secret database-url --project $P)"
+pw="$(openssl rand -hex 24)"
+printf '%s' "$pw" | deploy/set-db-password.sh
+printf '%s' "$old" | sed -E "s#(://[^:]+:)[^@]+@#\1$pw@#" | gcloud secrets versions add database-url --data-file - --project $P
+unset old pw
+deploy/run-job.sh kill-switch status       # confirms the jobs connect with the new password
+gcloud secrets versions destroy <old version> --secret database-url --project $P
+```
+
+Last rotated 2026-12-15, after the original password was found in a local gcloud log (`setup.sh` used to pass it as an argument).
 
 ## Restoring the database
 

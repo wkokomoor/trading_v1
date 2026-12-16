@@ -140,3 +140,29 @@ def test_failed_run_says_so_with_a_short_error(book):
     assert lines[0] == "Daily direction: unknown (trade run failed)"
     assert lines[1] == "FAILED: HTTPError: 500 Server Error: Internal Server Error"
     assert "https://" not in "\n".join(lines)
+
+
+def test_incomplete_run_is_not_shown_as_hold(book):
+    p = pf.get_portfolio(book, "book")
+    pf.start_run(book, D1, p, "test")  # never finished
+    lines = notify.daily_summary(book, "book", D1).splitlines()
+    assert lines[0] == "Daily direction: unknown (trade run INCOMPLETE)"
+    assert "Hold" not in "\n".join(lines)
+
+
+def test_cli_notify_sends_no_run_today_on_a_trading_day(book, pg_url, monkeypatch, capsys):
+    from trading import cli
+    from trading.config import get_settings
+
+    monkeypatch.setenv("DATABASE_URL", pg_url)
+    get_settings.cache_clear()
+    sent = []
+    monkeypatch.setattr(notify, "send_email", lambda subject, body: sent.append((subject, body)) or ["x"])
+    monkeypatch.setattr("trading.schwab.login_warning", lambda now=None: None)
+    try:
+        cli.main(["job", "notify", "--date", "2025-03-12"])  # a Wednesday with no run
+        cli.main(["job", "notify", "--date", "2025-03-15"])  # a Saturday: nothing sent
+    finally:
+        get_settings.cache_clear()
+    assert len(sent) == 1 and "NO RUN TODAY" in sent[0][1]
+    assert '"severity": "WARNING"' in capsys.readouterr().out

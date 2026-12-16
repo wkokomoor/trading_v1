@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from trading.data import ET, SchwabSource, sessions
+from trading.data.calendar import previous_session, session_close
 from trading.engine import Order, rebalance_orders
 from trading.strategy import MarketView, Strategy
 
@@ -36,6 +37,13 @@ def open_view(source, quotes: dict, strategy: Strategy, today: dt.date) -> Marke
     for s in strategy.required_symbols():
         hist = source.fetch(s, hist_start, today - dt.timedelta(days=1))
         hist = hist[hist.index < today]
+        prev = previous_session(today)
+        if hist.empty or hist.index.max() < prev:
+            latest = hist.index.max() if len(hist) else "none"
+            raise RuntimeError(
+                f"{s}: no daily bar for {prev} yet (latest: {latest}); "
+                "refusing to decide on incomplete history"
+            )
         today_row = pd.DataFrame(
             {"open": [quotes[s].open], "high": [np.nan], "low": [np.nan], "close": [np.nan], "volume": [0]},
             index=pd.Index([today], name="date"),
@@ -51,6 +59,8 @@ def session_problem(now: dt.datetime) -> str | None:
         return f"{today} is not an NYSE trading day"
     if now.time() < dt.time(9, 31):
         return "market has not opened yet"
+    if now >= session_close(today):
+        return "market is closed for the day (fills would be at after-hours prices)"
     return None
 
 

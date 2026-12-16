@@ -41,10 +41,13 @@ def trade(
             "portfolio": p.name,
             "status": "skipped",
             "reason": f"today's run #{run_id} is already {existing}",
+            # A second run after a completed one is normal; anything else means today's
+            # trade didn't happen as planned.
+            "alert": existing != "done",
         }
 
-    strategy = load_strategy(p.strategy)(**p.params)
     try:
+        strategy = load_strategy(p.strategy)(**p.params)
         symbols = strategy.required_symbols()
         quotes = schwab_quotes(client, set(symbols) | set(p.positions))
         view = open_view(PostgresStore(SchwabSource(client), engine), quotes, strategy, today)

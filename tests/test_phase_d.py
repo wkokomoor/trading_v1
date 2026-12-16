@@ -216,3 +216,46 @@ def test_live_portfolios_are_not_supported_yet(pg):
                                                 allocation=1000, cash=0, positions={}))  # fmt: skip
     with pytest.raises(SystemExit, match="part 2"):
         jobs.trade(pg, FakeSchwab(), "real", now=OPEN_PLUS_5)
+
+
+def test_stale_started_run_is_reclaimed_but_a_fresh_one_is_not(shadow):
+    p = pf.get_portfolio(shadow, "shadow-vol")
+    run_id, _ = pf.start_run(shadow, TODAY, p, "x")  # left "started", e.g. the process was killed
+    assert pf.start_run(shadow, TODAY, p, "x") == (run_id, "started")  # still running: hands off
+    assert pf.start_run(shadow, TODAY, p, "x", stale_after=dt.timedelta(0)) == (run_id, None)
+
+
+def test_skip_of_an_unfinished_run_is_flagged_for_alerting(shadow):
+    p = pf.get_portfolio(shadow, "shadow-vol")
+    pf.start_run(shadow, TODAY, p, "x")
+    result = jobs.trade(shadow, FakeSchwab(), "shadow-vol", now=OPEN_PLUS_5)
+    assert result["status"] == "skipped" and result["alert"] is True
+
+
+def test_bad_strategy_params_fail_the_run_instead_of_leaving_it_stuck(shadow):
+    with shadow.begin() as conn:
+        from trading.db.models import portfolios
+
+        conn.execute(portfolios.update().values(params={"renamed_param": 1}))
+    with pytest.raises(ValueError, match="unknown params"):
+        jobs.trade(shadow, FakeSchwab(), "shadow-vol", now=OPEN_PLUS_5)
+    assert pf.recent_runs(shadow, "shadow-vol")[0]["status"] == "failed"
+
+
+def test_trade_after_the_close_is_skipped(shadow):
+    late = dt.datetime(2025, 3, 12, 16, 5, tzinfo=ET)
+    result = jobs.trade(shadow, FakeSchwab(now=late), "shadow-vol", now=late)
+    assert result["status"] == "skipped" and "closed for the day" in result["reason"]
+
+
+def test_trade_refuses_when_yesterdays_bar_is_missing(shadow):
+    class NoYesterday(FakeSchwab):
+        def price_history(self, symbol, startDate, endDate, **kw):
+            resp = super().price_history(symbol, startDate, endDate, **kw)
+            cutoff = int(dt.datetime(2025, 3, 11, tzinfo=ET).timestamp() * 1000)
+            resp.payload["candles"] = [c for c in resp.payload["candles"] if c["datetime"] < cutoff]
+            return resp
+
+    with pytest.raises(RuntimeError, match="no daily bar for 2025-03-11"):
+        jobs.trade(shadow, NoYesterday(), "shadow-vol", now=OPEN_PLUS_5)
+    assert pf.get_portfolio(shadow, "shadow-vol").positions == {}

@@ -124,6 +124,11 @@ def daily_summary(engine, portfolio: str, day: dt.date) -> str | None:
 
     if run["status"] == "failed":
         lines = ["Daily direction: unknown (trade run failed)", f"FAILED: {short_error(run['error'])}"]
+    elif run["status"] == "started":
+        lines = [
+            "Daily direction: unknown (trade run INCOMPLETE)",
+            "INCOMPLETE: the trade job started but never finished (killed or timed out)",
+        ]
     else:
         lines = [f"Daily direction: {direction(run['target'])}"]
         if run["status"] == "blocked":
