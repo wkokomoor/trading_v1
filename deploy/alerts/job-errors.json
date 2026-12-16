@@ -1,7 +1,7 @@
 {
   "displayName": "trading: job warning or error",
   "documentation": {
-    "content": "A Cloud Run trading job logged a WARNING or ERROR (a failed run, a blocked trade, or the Schwab login expiring soon). See docs/RUNBOOK.md.",
+    "content": "A Cloud Run trading job logged a WARNING or ERROR: a failed run, a blocked or unfinished trade, a trading day with no trade run (logged by notify), or the Schwab login expiring within 3.5 days. Not covered: a scheduler that stops entirely (notify would not run either). See docs/RUNBOOK.md.",
     "mimeType": "text/markdown"
   },
   "combiner": "OR",

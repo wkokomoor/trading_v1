@@ -80,7 +80,7 @@ flowchart TB
 | Credentials | **Secret Manager** | Keeps keys out of the image and out of git. Also a home for the Schwab OAuth tokens (see "Schwab token lifecycle" below). |
 | Images and deploys | **Artifact Registry + GitHub Actions** | The repo is already on GitHub. Tests gate every deploy. |
 | Infrastructure | **Terraform** | The whole environment can be recreated from code. Sizing is small enough that this is quick to write. |
-| Monitoring | **Cloud Logging + alert policies** | Alerts fire when a job fails, a job doesn't run, or a risk check blocks trading. |
+| Monitoring | **Cloud Logging + alert policies** | Alerts fire when a job fails, a trade is blocked or left unfinished, or a trading day passes with no trade run (detected by the 17:00 notify job). Not yet covered: the scheduler stopping entirely. |
 
 ### Code structure
 
@@ -304,7 +304,7 @@ Project **`schwab-trader-wk`** (display name "schwab-trader"), region **us-centr
 - [x] `deploy/Dockerfile`: `python:3.13-slim`; installs exact, hash-checked versions exported from `uv.lock`; runs as a non-root user; `.env` is excluded from both the image and the Cloud Build upload. Builds on Cloud Build (linux/amd64).
 - [x] Schwab login in the cloud: `tokens.db` is stored as the `schwab-tokens` secret, mounted read-only into each job, and copied to a writable temp file (`SCHWAB_TOKENS_FILE`).
   - Weekly renewal: `trading schwab auth`, then `deploy/upload-schwab-tokens.sh`, which also destroys old versions.
-  - Jobs log a structured WARNING 2 days before the login expires.
+  - Jobs log a structured WARNING 3.5 days before the login expires (allowing for schwabdev's ~1-hour early cutoff), and the daily summary repeats it.
 - [x] `deploy/setup.sh` (one-time, idempotent):
   - APIs, an Artifact Registry repo, and a least-privilege service account;
   - Cloud SQL Postgres 16 `db-f1-micro`: public IP with **no** authorized networks (reachable only through the IAM-authenticated connector), encryption required, 7 daily backups;

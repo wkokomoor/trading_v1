@@ -51,6 +51,25 @@ def with_retries(call, delays=RETRY_DELAYS, sleep=None):
 
 LOCAL_TOKENS = "~/.schwabdev/tokens.db"
 REFRESH_TOKEN_LIFETIME = dt.timedelta(days=7)  # set by Schwab
+# schwabdev asks for a new login once less than 60.5 minutes remain, so it stops working
+# about an hour before the nominal 7 days are up.
+SCHWABDEV_EARLY_MARGIN = dt.timedelta(seconds=3630)
+LOGIN_WARNING = dt.timedelta(days=3.5)  # Thursday/Friday warnings cover a weekend expiry
+
+
+def login_warning(now: dt.datetime | None = None) -> str | None:
+    """A renewal reminder if the Schwab login stops working within LOGIN_WARNING, else None."""
+    expires = login_expires_at()
+    if expires is None:
+        return None
+    usable_until = expires - SCHWABDEV_EARLY_MARGIN
+    left = usable_until - (now or dt.datetime.now(dt.UTC))
+    if left >= LOGIN_WARNING:
+        return None
+    when = usable_until.astimezone(ET).strftime("%a %b %d %H:%M ET")
+    if left.total_seconds() <= 0:
+        return f"SCHWAB LOGIN EXPIRED ({when}): renew now"
+    return f"SCHWAB LOGIN expires {when}: renew before then"
 
 
 def tokens_path() -> str:

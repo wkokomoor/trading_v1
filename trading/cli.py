@@ -517,20 +517,14 @@ def cloud_log(severity: str, message: str, **fields) -> None:
     print(json.dumps({"severity": severity, "message": message, **fields}, default=str), flush=True)
 
 
-def warn_if_login_expiring(days: float = 2.0) -> None:
-    from trading.schwab import login_expires_at
+def warn_if_login_expiring() -> str | None:
+    """Log a WARNING (which triggers the alert email) when the Schwab login is about to expire."""
+    from trading.schwab import login_warning
 
-    expires = login_expires_at()
-    if expires is None:
-        return
-    left = expires - dt.datetime.now(dt.UTC)
-    if left < dt.timedelta(days=days):
-        cloud_log(
-            "WARNING",
-            f"schwab login expires in {left.total_seconds() / 3600:.0f} hours: run `trading schwab auth` "
-            "and upload the tokens (deploy/upload-schwab-tokens.sh)",
-            expires_at=expires.isoformat(),
-        )
+    msg = login_warning()
+    if msg:
+        cloud_log("WARNING", f"{msg} (`trading schwab auth`, then deploy/upload-schwab-tokens.sh)")
+    return msg
 
 
 def cmd_job(args) -> None:
@@ -550,6 +544,17 @@ def cmd_job(args) -> None:
         for name in names:
             result = jobs.trade(engine, client, name, slippage_bps=args.slippage_bps)
             print("\n".join(f"{k:>10}: {v}" for k, v in result.items()), end="\n\n")
+            if result["status"] == "blocked" or result.get("alert"):
+                # Exit code 0 would otherwise hide this from the alert policy.
+                cloud_log(
+                    "WARNING",
+                    f"trade {result['status']} for {name}: {result.get('reason') or result.get('risk')}",
+                )
+    elif args.job == "backfill":
+        for result in jobs.backfill(
+            engine, client, args.portfolio, args.start, args.end, slippage_bps=args.slippage_bps
+        ):
+            print("\n".join(f"{k:>10}: {v}" for k, v in result.items()), end="\n\n")
     elif args.job == "ingest":
         print("\n".join(jobs.ingest(engine, client)))
     elif args.job == "reconcile":
@@ -561,15 +566,23 @@ def cmd_notify(args) -> None:
     """Daily summary email (no Schwab access needed)."""
     from trading import notify
     from trading import portfolio as pf
+    from trading.data import sessions
     from trading.data.calendar import ET
 
     engine = db_engine()
     day = args.date or dt.datetime.now(ET).date()
+    is_session = day in sessions(day, day)
+    login_msg = warn_if_login_expiring()
     sent = 0
     for p in pf.list_portfolios(engine):
         body = notify.daily_summary(engine, p.name, day)
         if body is None:
-            continue  # didn't run that day (weekend, holiday, or the job didn't run)
+            if not is_session:
+                continue  # weekend or holiday: nothing should have run
+            body = "Daily direction: unknown\nNO RUN TODAY: the trade job didn't run for this portfolio."
+            cloud_log("WARNING", f"no trade run recorded for {p.name} on {day}, a trading day")
+        if login_msg:
+            body += f"\n{login_msg}"
         subject = f"{p.name} {day:%b %d}: {body.splitlines()[0].removeprefix('Daily direction: ')}"
         print(f"--- {subject}\n{body}\n")
         if not args.dry_run:
@@ -577,7 +590,7 @@ def cmd_notify(args) -> None:
             print(f"sent to {', '.join(recipients)}")
         sent += 1
     if sent == 0:
-        print(f"no portfolio ran on {day}; nothing to send")
+        print(f"{day} is not a trading day; nothing to send")
 
 
 def cmd_dry_run(args) -> None:
@@ -758,6 +771,14 @@ def parse_args(argv=None) -> argparse.Namespace:
     jt = jb_sub.add_parser("trade", help="decide at the open and execute (shadow: simulated fills)")
     jt.add_argument("--portfolio", action="append", help="default: every shadow portfolio")
     jt.add_argument("--slippage-bps", type=float, default=0.0, help="extra slippage on simulated fills")
+    jbf = jb_sub.add_parser(
+        "backfill",
+        help="reconstruct missed days for a shadow portfolio: same decision, filled at that day's open",
+    )
+    jbf.add_argument("--portfolio", required=True)
+    jbf.add_argument("--start", type=dt.date.fromisoformat, required=True, help="first missed day")
+    jbf.add_argument("--end", type=dt.date.fromisoformat, required=True, help="last missed day")
+    jbf.add_argument("--slippage-bps", type=float, default=5.0, help="added to the open (default 5)")
     jb_sub.add_parser("ingest", help="refresh daily bars for every portfolio's symbols")
     jb_sub.add_parser("reconcile", help="mark shadow portfolios at the close")
     jn = jb_sub.add_parser("notify", help="email each portfolio's daily summary (after reconcile)")

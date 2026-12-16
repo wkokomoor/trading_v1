@@ -98,3 +98,46 @@ def test_last_complete_session_excludes_open_session():
     assert last_complete_session(during) == dt.date(2025, 3, 11)
     assert last_complete_session(after) == dt.date(2025, 3, 12)
     assert last_complete_session(weekend) == dt.date(2025, 3, 14)
+
+
+class LateBarSource(FakeSource):
+    """Like FakeSource, but the last session's bar isn't published yet."""
+
+    def fetch(self, symbol, start, end):
+        df = super().fetch(symbol, start, end)
+        return df[df.index < MAR14]
+
+
+def test_missing_last_bar_is_not_marked_covered(make_store):
+    src = LateBarSource()
+    store = make_store(src)
+    out = store.fetch("SPY", MAR3, MAR14)
+    assert out.index.max() == dt.date(2025, 3, 13)
+    assert store.coverage("SPY")[1] == dt.date(2025, 3, 13)  # not Mar 14
+    src2 = FakeSource()  # the bar is published now: the next request fetches again and heals
+    store.source = src2
+    assert store.fetch("SPY", MAR3, MAR14).index.max() == MAR14
+    assert len(src2.calls) == 1
+
+
+def test_empty_download_keeps_stored_bars(make_store):
+    store = make_store(FakeSource())
+    store.fetch("SPY", MAR3, MAR7)
+
+    class Broken(FakeSource):
+        def fetch(self, symbol, start, end):
+            self.calls.append((symbol, start, end))
+            return super().fetch(symbol, start, end).iloc[0:0]
+
+    store.source = Broken()
+    out = store.fetch("SPY", MAR3, MAR14)  # needs a refetch, which comes back empty
+    assert list(out.index) == sessions(MAR3, MAR7)  # old bars still there
+    assert store.coverage("SPY")[1] == MAR7  # coverage not extended over the hole
+
+
+def test_covered_through_ignores_non_trading_days():
+    from trading.data.store import covered_through
+
+    bars = make_bars(sessions(MAR3, MAR7), [1.0] * 5)
+    assert covered_through(bars, MAR3, dt.date(2025, 3, 9)) == dt.date(2025, 3, 9)  # Sat/Sun after Fri
+    assert covered_through(bars, MAR3, dt.date(2025, 3, 10)) == MAR7  # Monday's bar missing

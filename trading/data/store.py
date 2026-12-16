@@ -17,6 +17,7 @@ import pandas as pd
 from sqlalchemy import Engine, select
 from sqlalchemy.dialects.postgresql import insert
 
+from trading.data.calendar import sessions
 from trading.data.sources import COLUMNS, empty_bars
 from trading.db.models import bar_coverage, bars_daily
 
@@ -49,8 +50,28 @@ class BarStore:
 
         log.info("fetching %s %s..%s from %s", symbol, start, end, self.source.name)
         bars = self.source.fetch(symbol, start, end)
-        self.write(symbol, bars, start, end)
-        return bars.loc[(bars.index >= req_start) & (bars.index <= req_end)]
+        if bars.empty:
+            # A failed or empty download must not wipe stored bars or mark the range as covered.
+            log.warning(
+                "%s returned no %s bars for %s..%s; nothing stored", self.source.name, symbol, start, end
+            )
+            return self.read(symbol, req_start, req_end) if cov else bars
+        self.write(symbol, bars, start, covered_through(bars, start, end))
+        return self.read(symbol, req_start, req_end)
+
+
+def covered_through(bars: pd.DataFrame, start: dt.date, end: dt.date) -> dt.date:
+    """How far a download can be trusted to be complete.
+
+    If the bar for the last NYSE session in the range is missing (e.g. today's daily bar
+    isn't published yet), coverage stops at the last bar received, so the next request
+    fetches again instead of treating the gap as permanent.
+    """
+    days = sessions(start, end)
+    last_bar = bars.index.max()
+    if not days or last_bar >= days[-1]:
+        return end
+    return last_bar
 
 
 class CsvStore(BarStore):
@@ -77,6 +98,10 @@ class CsvStore(BarStore):
     def write(self, symbol, bars, start, end):
         csv_path, meta_path = self._paths(symbol)
         self.dir.mkdir(parents=True, exist_ok=True)
+        if csv_path.exists():  # merge: new rows win, rows the new download lacks are kept
+            old = pd.read_csv(csv_path, index_col="date")
+            old.index = pd.Index([dt.date.fromisoformat(d) for d in old.index], name="date")
+            bars = pd.concat([old[~old.index.isin(bars.index)], bars]).sort_index()
         bars.to_csv(csv_path)
         meta_path.write_text(json.dumps({"start": start.isoformat(), "end": end.isoformat()}))
 

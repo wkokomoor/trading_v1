@@ -61,8 +61,7 @@ secret_exists() { gc secrets describe "$1" >/dev/null 2>&1; }
 if ! secret_exists database-url; then
   # New random DB password; it only ever lives in Secret Manager.
   password="$(openssl rand -hex 24)"
-  gc sql users create "$DB_USER" --instance "$SQL_INSTANCE" --password "$password" >/dev/null 2>&1 ||
-    gc sql users set-password "$DB_USER" --instance "$SQL_INSTANCE" --password "$password" >/dev/null
+  printf '%s' "$password" | deploy/set-db-password.sh
   printf 'postgresql+psycopg://%s:%s@/%s?host=/cloudsql/%s' "$DB_USER" "$password" "$DB_NAME" "$SQL_CONNECTION" |
     gc secrets create database-url --data-file - --replication-policy automatic
   unset password
