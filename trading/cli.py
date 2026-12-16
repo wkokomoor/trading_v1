@@ -550,6 +550,11 @@ def cmd_job(args) -> None:
                     "WARNING",
                     f"trade {result['status']} for {name}: {result.get('reason') or result.get('risk')}",
                 )
+    elif args.job == "backfill":
+        for result in jobs.backfill(
+            engine, client, args.portfolio, args.start, args.end, slippage_bps=args.slippage_bps
+        ):
+            print("\n".join(f"{k:>10}: {v}" for k, v in result.items()), end="\n\n")
     elif args.job == "ingest":
         print("\n".join(jobs.ingest(engine, client)))
     elif args.job == "reconcile":
@@ -766,6 +771,14 @@ def parse_args(argv=None) -> argparse.Namespace:
     jt = jb_sub.add_parser("trade", help="decide at the open and execute (shadow: simulated fills)")
     jt.add_argument("--portfolio", action="append", help="default: every shadow portfolio")
     jt.add_argument("--slippage-bps", type=float, default=0.0, help="extra slippage on simulated fills")
+    jbf = jb_sub.add_parser(
+        "backfill",
+        help="reconstruct missed days for a shadow portfolio: same decision, filled at that day's open",
+    )
+    jbf.add_argument("--portfolio", required=True)
+    jbf.add_argument("--start", type=dt.date.fromisoformat, required=True, help="first missed day")
+    jbf.add_argument("--end", type=dt.date.fromisoformat, required=True, help="last missed day")
+    jbf.add_argument("--slippage-bps", type=float, default=5.0, help="added to the open (default 5)")
     jb_sub.add_parser("ingest", help="refresh daily bars for every portfolio's symbols")
     jb_sub.add_parser("reconcile", help="mark shadow portfolios at the close")
     jn = jb_sub.add_parser("notify", help="email each portfolio's daily summary (after reconcile)")

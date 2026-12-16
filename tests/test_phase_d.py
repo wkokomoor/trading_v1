@@ -259,3 +259,50 @@ def test_trade_refuses_when_yesterdays_bar_is_missing(shadow):
     with pytest.raises(RuntimeError, match="no daily bar for 2025-03-11"):
         jobs.trade(shadow, NoYesterday(), "shadow-vol", now=OPEN_PLUS_5)
     assert pf.get_portfolio(shadow, "shadow-vol").positions == {}
+
+
+def test_backfill_reconstructs_missed_days_in_order(shadow):
+    after = dt.datetime(2025, 3, 14, 18, 0, tzinfo=ET)
+    # Mar 10 ran normally; Mar 11 failed (expired login); Mar 12-14 never ran.
+    jobs.trade(shadow, FakeSchwab(now=dt.datetime(2025, 3, 10, 9, 35, tzinfo=ET)), "shadow-vol",
+               now=dt.datetime(2025, 3, 10, 9, 35, tzinfo=ET))  # fmt: skip
+    run_id, _ = pf.start_run(shadow, dt.date(2025, 3, 11), pf.get_portfolio(shadow, "shadow-vol"), "x")
+    with shadow.begin() as conn:
+        pf.finish_run(conn, run_id, "failed", error="LoginRequired")
+
+    results = jobs.backfill(shadow, FakeSchwab(now=after), "shadow-vol",
+                            dt.date(2025, 3, 10), dt.date(2025, 3, 14), now=after)  # fmt: skip
+    assert [r["date"] for r in results] == [
+        "2025-03-10",
+        "2025-03-11",
+        "2025-03-12",
+        "2025-03-13",
+        "2025-03-14",
+    ]
+    assert results[0]["status"] == "skipped"  # already done: untouched
+    assert all(r["status"] == "done" for r in results[1:])
+    runs = {r["run_date"]: r for r in pf.recent_runs(shadow, "shadow-vol", 10)}
+    assert all(runs[d]["info"]["backfilled"] for d in (dt.date(2025, 3, 11), dt.date(2025, 3, 14)))
+    assert runs[dt.date(2025, 3, 11)]["id"] == run_id  # the failed run was taken over, not duplicated
+    # Already fully invested from Mar 10, so the backfilled days hold; each gets a close snapshot.
+    from sqlalchemy import select
+
+    from trading.db.models import account_snapshots
+
+    with shadow.connect() as conn:
+        kinds = conn.execute(select(account_snapshots.c.date, account_snapshots.c.kind)
+                             .where(account_snapshots.c.kind == "close")).all()  # fmt: skip
+    assert {d for d, _ in kinds} >= {dt.date(2025, 3, d) for d in (11, 12, 13, 14)}
+
+    again = jobs.backfill(shadow, FakeSchwab(now=after), "shadow-vol",
+                          dt.date(2025, 3, 11), dt.date(2025, 3, 14), now=after)  # fmt: skip
+    assert all(r["status"] == "skipped" for r in again)  # idempotent
+
+
+def test_backfill_fills_at_the_open_plus_slippage(shadow):
+    after = dt.datetime(2025, 3, 12, 18, 0, tzinfo=ET)
+    (r,) = jobs.backfill(shadow, FakeSchwab(now=after), "shadow-vol",
+                         dt.date(2025, 3, 12), dt.date(2025, 3, 12), slippage_bps=10, now=after)  # fmt: skip
+    order = pf.recent_runs(shadow, "shadow-vol")[0]["orders"][0]
+    assert order["side"] == "BUY" and order["fill_price"] == pytest.approx(order["expected_price"] * 1.001)
+    assert order["filled_at"].astimezone(ET).time() == dt.time(9, 30)
