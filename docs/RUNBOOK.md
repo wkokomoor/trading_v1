@@ -68,6 +68,7 @@ TOTAL: $10,027.52 (+0.27% today)
 |---|---|---|
 | Alert or summary line: "SCHWAB LOGIN expires…" | Weekly login due | The weekly routine above |
 | Trade job failed with `LoginRequired` | Login expired | Renew, then re-run today's trade (a failed run with no orders can be retried) |
+| Several days missed (e.g. the Schwab login lapsed) | Trade runs failed or never ran | Renew the login, then reconstruct the days in order: `deploy/run-job.sh job backfill --portfolio shadow-vol --start <first missed day> --end <last>`. Each day makes the same decision, fills at that day's open + 5 bps (the 09:35 bid/ask can't be recovered) and is labeled backfilled. Completed days are skipped. |
 | Summary says "INCOMPLETE" | The trade job was killed mid-run (timeout, out of memory) | Re-run today's trade. A run stuck in "started" with no orders is taken over automatically after 11 minutes. |
 | Summary says "NO RUN TODAY" | The 09:35 trade didn't run at all (scheduler paused or broken, or a crash before the run was recorded) | Check Cloud Scheduler and the trade job's logs, then re-run today's trade |
 | Trade run `blocked`, "kill switch is on" | Kill switch | Check why it was turned on before turning it off |
